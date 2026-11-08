@@ -33,6 +33,7 @@
   },
   "bundle": {
     "active": true,
+    "mainBinaryName": "sysatlas",
     "category": "Utility",
     "shortDescription": "Know your machine. Local-first system information and hardware monitoring.",
     "longDescription": "SysAtlas is a privacy-first desktop application that shows comprehensive, real information about your computer: CPU, GPU, memory, storage, battery, network, motherboard, peripherals, processes and live monitoring. All data is collected locally and never uploaded.",
