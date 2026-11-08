@@ -96,7 +96,7 @@ describe('Snapshot-driven pages render real data from the shared snapshot', () =
   it('CpuPage shows processor identity, caches, instruction sets and live section', async () => {
     renderSnapshotPage(<CpuPage />)
     expect(await screen.findByRole('heading', { name: 'CPU' })).toBeInTheDocument()
-    expect(screen.getByText('Test CPU 9000')).toBeInTheDocument()
+    expect(await screen.findByText('Test CPU 9000')).toBeInTheDocument()
     expect(screen.getByText('GenuineIntel')).toBeInTheDocument()
     expect(screen.getByText('Processor')).toBeInTheDocument()
     expect(screen.getByText('Cache hierarchy')).toBeInTheDocument()
