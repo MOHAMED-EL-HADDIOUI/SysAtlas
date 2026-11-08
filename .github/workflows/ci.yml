@@ -103,10 +103,26 @@ jobs:
             libjavascriptcoregtk-4.1-dev patchelf xvfb dbus-x11 webkitgtk-webdriver
       - name: Install tauri-driver
         run: cargo install tauri-driver --locked
+      - name: Install matching Edge WebDriver (Windows only)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $edge = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}' -ErrorAction SilentlyContinue).pv
+          if (-not $edge) { $edge = (Get-Item "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\*\msedge.exe" | Select-Object -First 1).Directory.Name }
+          $ver = $edge
+          $out = Join-Path $env:RUNNER_TEMP 'msedgedriver'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Invoke-WebRequest "https://msedgedriver.microsoft.com/$ver/edgedriver_win64.zip" -OutFile "$env:RUNNER_TEMP\edgedriver.zip"
+          Expand-Archive "$env:RUNNER_TEMP\edgedriver.zip" -DestinationPath $out -Force
+          Get-ChildItem $out -Recurse -Filter msedgedriver.exe | ForEach-Object {
+            "MSEDGEDRIVER=$($_.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "TAURI_NATIVE_DRIVER=$($_.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
       - run: npm ci
       # Build through the Tauri CLI (not plain `cargo build`): only the CLI
       # embeds the frontend into the binary, so the app window actually loads
-      # `tauri://localhost`. `--no-bundle` skips installer generation — the
+      # `tauri://localhost`. `--no-bundle` skips installer generation �?" the
       # binary at target/release/sysatlas(.exe) is what the E2E drives.
       # (`npm run build` runs via beforeBuildCommand.)
       - run: npx tauri build --no-bundle
@@ -114,13 +130,14 @@ jobs:
         shell: bash
         env:
           E2E_OUT: target/e2e
+          E2E_DEBUG: '1'
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           if [ "${{ matrix.kind }}" = "linux" ]; then
             dbus-run-session -- xvfb-run -a \
               node scripts/e2e-webdriver.mjs target/release/sysatlas --out target/e2e
           else
-            node scripts/e2e-webdriver.mjs target/release/sysatlas.exe --out target/e2e
+            node scripts/e2e-webdriver.mjs target/release/sysatlas.exe --out target/e2e --native-driver "${MSEDGEDRIVER:-$TAURI_NATIVE_DRIVER}"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4
         with:

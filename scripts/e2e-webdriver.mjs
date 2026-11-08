@@ -29,12 +29,14 @@ import { which } from './e2e-lib.mjs'
 const app = resolve(process.argv[2] ?? '')
 const useAppImage = process.argv.includes('--appimage')
 const outDir = resolve(process.argv[process.argv.indexOf('--out') + 1] ?? 'target/e2e')
+const nativeArgIdx = process.argv.indexOf('--native-driver')
+const nativeDriverArg = nativeArgIdx >= 0 ? process.argv[nativeArgIdx + 1] : null
 const port = Number(process.env.E2E_PORT ?? 4444)
 const base = `http://127.0.0.1:${port}`
 const isWin = process.platform === 'win32'
 const isMac = process.platform === 'darwin'
 
-if (!app) { console.error('usage: e2e-webdriver.mjs <app> [--appimage] [--out dir]'); process.exit(2) }
+if (!app) { console.error('usage: e2e-webdriver.mjs <app> [--appimage] [--out dir] [--native-driver path]'); process.exit(2) }
 mkdirSync(outDir, { recursive: true })
 
 const results = []
@@ -108,6 +110,10 @@ async function main() {
     if (!native) { console.error('WebKitWebDriver not found (apt install webkitgtk-webdriver)'); process.exit(2) }
     args.push('--native-driver', native)
   }
+  if (isWin) {
+    const native = nativeDriverArg || process.env.MSEDGEDRIVER || process.env.TAURI_NATIVE_DRIVER || await which('msedgedriver')
+    if (native) args.push('--native-driver', native)
+  }
   driverProc = spawn(driverBin, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, WEBKIT_DISABLE_COMPOSITING_MODE: '1' },
@@ -115,7 +121,7 @@ async function main() {
   driverProc.stderr.on('data', (d) => process.env.E2E_DEBUG && process.stderr.write(d))
   await waitFor(async () => {
     try { const s = await wd('GET', '/status'); return s.value?.ready === true } catch { return false }
-  }, 15000, 'tauri-driver ready')
+  }, 60000, 'tauri-driver ready')
   console.log(`tauri-driver ready on :${port} (${driverBin})`)
 
   // 2. create session -> launches the app

@@ -86,7 +86,7 @@ else
   exit 2
 fi
 
-echo "launching  : $bin ${launch_args[*]}"
+echo "launching  : $bin${launch_args+ ${launch_args[*]-}}"
 echo "log        : $log"
 echo "observe    : ${observe}s"
 
