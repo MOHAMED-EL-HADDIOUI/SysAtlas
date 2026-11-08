@@ -122,7 +122,7 @@ jobs:
       - run: npm ci
       # Build through the Tauri CLI (not plain `cargo build`): only the CLI
       # embeds the frontend into the binary, so the app window actually loads
-      # `tauri://localhost`. `--no-bundle` skips installer generation �?" the
+      # `tauri://localhost`. `--no-bundle` skips installer generation ?" the
       # binary at target/release/sysatlas(.exe) is what the E2E drives.
       # (`npm run build` runs via beforeBuildCommand.)
       - run: npx tauri build --no-bundle
