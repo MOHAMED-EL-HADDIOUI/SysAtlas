@@ -124,20 +124,32 @@ async function main() {
   }, 60000, 'tauri-driver ready')
   console.log(`tauri-driver ready on :${port} (${driverBin})`)
 
-  // 2. create session -> launches the app
-  const session = await wd('POST', '/session', {
-    capabilities: {
-      alwaysMatch: {
-        'tauri:options': {
-          application: app,
-          args: useAppImage ? ['--appimage-extract-and-run'] : [],
-          env: { WEBKIT_DISABLE_COMPOSITING_MODE: '1' },
+  // 2. create session -> launches the app (retry: WebView2 DevTools port can be flaky)
+  let session = null
+  let lastErr = null
+  for (let attempt = 1; attempt <= (isWin ? 3 : 1); attempt++) {
+    try {
+      session = await wd('POST', '/session', {
+        capabilities: {
+          alwaysMatch: {
+            'tauri:options': {
+              application: app,
+              args: useAppImage ? ['--appimage-extract-and-run'] : [],
+              env: { WEBKIT_DISABLE_COMPOSITING_MODE: '1' },
+            },
+          },
         },
-      },
-    },
-  })
+      })
+      break
+    } catch (e) {
+      lastErr = e
+      console.log(`session attempt ${attempt} failed: ${e.message}`)
+      await sleep(4000)
+    }
+  }
+  if (!session) throw lastErr
   sessionId = session.value.sessionId
-  console.log(`session ${sessionId} — launched ${basename(app)}`)
+  console.log(`session ${sessionId} launched ${basename(app)}`)
 
   // 3. wait for frontend readiness + hook error collectors
   await waitFor(() => exec(
