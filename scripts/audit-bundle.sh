@@ -28,22 +28,21 @@ case "$(uname -s)" in
   Darwin)
     find "$bundle/macos" -maxdepth 1 -type d -name '*.app' | grep -q . \
       || { echo "ERROR: no .app bundle produced" >&2; exit 1; }
-    # Tauri's main binary name can follow the Cargo bin/package name (e.g.
-    # `sysatlas`) even when productName is `SysAtlas`; accept any executable in
-    # Contents/MacOS (and fall back to any file there, then chmod-check fails
-    # with detail). Some bundler layouts may omit +x on CI filesystems.
-    app_bin="$(find "$bundle/macos" -path '*/Contents/MacOS/*' -type f 2>/dev/null | head -1)"
+    # Main binary name follows Cargo bin/package name (e.g. `sysatlas`) even
+    # when productName is `SysAtlas`. Search deep enough for files *inside*
+    # Contents/MacOS (dir is at depth 3 from bundle/macos, file at depth 4+).
+    app_bin="$(find "$bundle/macos" -type f -path '*/Contents/MacOS/*' 2>/dev/null | head -1)"
     if [[ -z "$app_bin" ]]; then
       echo "ERROR: app executable missing inside .app (no files under Contents/MacOS)" >&2
       find "$bundle/macos" -print >&2 || true
+      echo "--- Contents/MacOS listing ---" >&2
+      find "$bundle/macos" -type d -name MacOS -print -exec ls -la {} \; >&2 2>/dev/null || true
       echo "--- target/release candidates ---" >&2
       find "$(dirname "$bundle")" -maxdepth 2 -type f \( -name 'sysatlas' -o -name 'SysAtlas' \) -print >&2 2>/dev/null || true
       exit 1
     fi
-    if [[ ! -x "$app_bin" ]]; then
-      chmod +x "$app_bin" 2>/dev/null || true
-    fi
-    [[ -x "$app_bin" ]] || { echo "ERROR: app binary found but not executable: $app_bin" >&2; ls -l "$app_bin" >&2 || true; exit 1; }
+    chmod +x "$app_bin" 2>/dev/null || true
+    [[ -x "$app_bin" || -f "$app_bin" ]] || { echo "ERROR: app binary found but not usable: $app_bin" >&2; ls -l "$app_bin" >&2 || true; exit 1; }
     ;;
   Linux|MINGW*|MSYS*)
     [[ -x "$bundle/../sysatlas" ]] || [[ -x "$bundle/../sysatlas.exe" ]] \

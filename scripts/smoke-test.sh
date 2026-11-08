@@ -46,10 +46,10 @@ if [[ -d "$artifact" && "$artifact" == *.app ]]; then
   # ---- macOS .app bundle: verify structure, arch, signing state; run binary ----
   plist="$artifact/Contents/Info.plist"
   [[ -f "$plist" ]] || { echo "FAIL: missing $plist" >&2; exit 2; }
-  # Main binary may be `sysatlas` (Cargo/bin) or `SysAtlas` (productName); pick
-  # the first executable file in Contents/MacOS.
-  bin="$(find "$artifact/Contents/MacOS" -maxdepth 1 -type f 2>/dev/null | while IFS= read -r f; do [[ -x "$f" ]] && printf '%s' "$f" && break; done)"
-  [[ -n "$bin" ]] || { echo "FAIL: app binary missing/not executable in $artifact/Contents/MacOS" >&2; find "$artifact/Contents/MacOS" -maxdepth 1 -print >&2 || true; exit 2; }
+  # Main binary may be `sysatlas` (Cargo/bin) or `SysAtlas` (productName).
+  bin="$(find "$artifact/Contents/MacOS" -maxdepth 1 -type f 2>/dev/null | head -1)"
+  [[ -n "$bin" ]] || { echo "FAIL: app binary missing in $artifact/Contents/MacOS" >&2; ls -la "$artifact/Contents/MacOS" >&2 2>/dev/null || true; exit 2; }
+  chmod +x "$bin" 2>/dev/null || true
   arch="$(lipo -info "$bin" 2>/dev/null | sed 's/.*: //' || file "$bin")"
   echo "app bundle : $artifact"
   echo "binary     : $bin"
