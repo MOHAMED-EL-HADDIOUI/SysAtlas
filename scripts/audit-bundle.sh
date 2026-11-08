@@ -28,8 +28,11 @@ case "$(uname -s)" in
   Darwin)
     find "$bundle/macos" -maxdepth 1 -type d -name '*.app' | grep -q . \
       || { echo "ERROR: no .app bundle produced" >&2; exit 1; }
-    app_bin="$(find "$bundle/macos" -maxdepth 3 -type f -name SysAtlas -path '*MacOS*' | head -1)"
-    [[ -n "$app_bin" && -x "$app_bin" ]] || { echo "ERROR: app executable missing inside .app" >&2; exit 1; }
+    # Tauri's main binary name can follow the Cargo bin/package name (e.g.
+    # `sysatlas`) even when productName is `SysAtlas`; accept any executable in
+    # Contents/MacOS to avoid case/name drift across bundler versions.
+    app_bin="$(find "$bundle/macos" -maxdepth 3 -path '*/Contents/MacOS/*' -type f 2>/dev/null | while IFS= read -r f; do [[ -x "$f" ]] && printf '%s' "$f" && break; done)"
+    [[ -n "$app_bin" ]] || { echo "ERROR: app executable missing inside .app" >&2; find "$bundle/macos" -maxdepth 3 -print >&2 || true; exit 1; }
     ;;
   Linux|MINGW*|MSYS*)
     [[ -x "$bundle/../sysatlas" ]] || [[ -x "$bundle/../sysatlas.exe" ]] \

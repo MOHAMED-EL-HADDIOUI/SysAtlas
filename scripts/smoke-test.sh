@@ -45,11 +45,14 @@ launch_args=()  # extra args for the launcher (e.g. AppImage runtime flags)
 if [[ -d "$artifact" && "$artifact" == *.app ]]; then
   # ---- macOS .app bundle: verify structure, arch, signing state; run binary ----
   plist="$artifact/Contents/Info.plist"
-  bin="$artifact/Contents/MacOS/SysAtlas"
   [[ -f "$plist" ]] || { echo "FAIL: missing $plist" >&2; exit 2; }
-  [[ -x "$bin" ]] || { echo "FAIL: app binary missing/not executable: $bin" >&2; exit 2; }
+  # Main binary may be `sysatlas` (Cargo/bin) or `SysAtlas` (productName); pick
+  # the first executable file in Contents/MacOS.
+  bin="$(find "$artifact/Contents/MacOS" -maxdepth 1 -type f 2>/dev/null | while IFS= read -r f; do [[ -x "$f" ]] && printf '%s' "$f" && break; done)"
+  [[ -n "$bin" ]] || { echo "FAIL: app binary missing/not executable in $artifact/Contents/MacOS" >&2; find "$artifact/Contents/MacOS" -maxdepth 1 -print >&2 || true; exit 2; }
   arch="$(lipo -info "$bin" 2>/dev/null | sed 's/.*: //' || file "$bin")"
   echo "app bundle : $artifact"
+  echo "binary     : $bin"
   echo "arch       : $arch"
   codesign -dvv "$artifact" >"$log.sign" 2>&1 || true
   echo "signing    : $(grep -m1 -o 'code object is not signed at all\|Signature=adhoc\|Authority=.*' "$log.sign" || echo 'unknown')"
