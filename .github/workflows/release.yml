@@ -1,0 +1,310 @@
+# Release pipeline — runs ONLY on version tags (v*). Tagging and pushing remain
+# under the maintainer's explicit control; nothing here creates a tag.
+#
+# 1. `quality` gates the release: version consistency, full Rust + frontend
+#    suites, clippy with warnings denied — on Linux.
+# 2. `build` bundles the desktop app on each native runner (ubuntu / windows /
+#    macos arm64 / macos intel), signs when the corresponding secrets are
+#    configured (certificates are NEVER committed; see
+#    docs/packaging-and-signing.md), records an explicit signed/unsigned
+#    marker, writes SHA256SUMS, self-verifies it, and audits the bundle for
+#    leaked secrets before upload.
+# 3. `release` runs only after every build succeeds and publishes a GitHub
+#    Release with all bundles, per-OS SHA256SUMS and SIGNING-STATUS markers.
+#
+# Required secrets (all optional — without them the release is explicitly
+# marked UNSIGNED, never silently claimed as signed):
+#   WINDOWS_CERT_BASE64 / WINDOWS_CERT_PASSWORD   PFX for Authenticode signtool
+#   APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD / APPLE_SIGNING_IDENTITY
+#   APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID     notarization (app-specific pw)
+#
+# All third-party actions are pinned to immutable commit SHAs.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+# Least privilege: read-only token everywhere except the release job below.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  quality:
+    name: Quality gate (linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4
+      - run: scripts/check-version.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # actions/setup-node v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev patchelf
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run test
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+
+  build:
+    name: Bundle (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    needs: [quality]
+    permissions:
+      contents: read
+      actions: write # required by actions/upload-artifact v4
+    # The secrets context is only allowed at job level, so compute booleans
+    # here and reference them via the env context in step `if` conditions.
+    env:
+      HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_BASE64 != '' && 'true' || 'false' }}
+      HAS_APPLE_ID: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && 'true' || 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux,       os: ubuntu-latest,  expectArch: x86_64 }
+          - { name: windows,     os: windows-latest, expectArch: '' }
+          - { name: macos-arm,   os: macos-latest,   expectArch: arm64 }   # Apple silicon, host arch
+          - { name: macos-intel, os: macos-15-intel,  expectArch: x86_64 }  # Intel x64, host arch
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # actions/setup-node v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Install Tauri system dependencies (Linux only; +xvfb for smoke test)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev patchelf xvfb dbus-x11
+      - run: npm ci
+
+      # macOS: export Apple signing/notarization env ONLY when configured, so
+      # unsigned builds stay possible. Tauri signs + notarizes + staples
+      # automatically when these are set. Heredoc delimiters keep secrets with
+      # special characters safe in GITHUB_ENV; values are masked in logs.
+      - name: Configure macOS signing (only when secrets are configured)
+        if: startsWith(matrix.name, 'macos') && env.HAS_APPLE_ID == 'true'
+        run: |
+          {
+            echo "APPLE_CERTIFICATE<<GHA_SYSATLAS_EOF"
+            echo "${{ secrets.APPLE_CERTIFICATE }}"
+            echo "GHA_SYSATLAS_EOF"
+            echo "APPLE_CERTIFICATE_PASSWORD<<GHA_SYSATLAS_EOF"
+            echo "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}"
+            echo "GHA_SYSATLAS_EOF"
+            echo "APPLE_SIGNING_IDENTITY<<GHA_SYSATLAS_EOF"
+            echo "${{ secrets.APPLE_SIGNING_IDENTITY }}"
+            echo "GHA_SYSATLAS_EOF"
+            echo "APPLE_ID<<GHA_SYSATLAS_EOF"
+            echo "${{ secrets.APPLE_ID }}"
+            echo "GHA_SYSATLAS_EOF"
+            echo "APPLE_PASSWORD<<GHA_SYSATLAS_EOF"
+            echo "${{ secrets.APPLE_PASSWORD }}"
+            echo "GHA_SYSATLAS_EOF"
+            echo "APPLE_TEAM_ID<<GHA_SYSATLAS_EOF"
+            echo "${{ secrets.APPLE_TEAM_ID }}"
+            echo "GHA_SYSATLAS_EOF"
+          } >> "$GITHUB_ENV"
+
+      - name: Build desktop bundles (host architecture)
+        run: npx tauri build
+
+      # Windows Authenticode signing — conditional on secrets, and any signing
+      # failure fails the job (never a silently unsigned "signed" build).
+      - name: Sign Windows artifacts (Authenticode)
+        if: matrix.name == 'windows' && env.HAS_WINDOWS_CERT == 'true'
+        shell: pwsh
+        env:
+          CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfx = Join-Path $env:TEMP 'sysatlas-signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_BASE64))
+          try {
+            $files = Get-ChildItem -Path target/release/bundle -Recurse -Include *.exe, *.msi
+            if (-not $files) { throw "No exe/msi artifacts found to sign" }
+            foreach ($f in $files) {
+              & signtool sign /f $pfx /p $env:CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "$($f.FullName)"
+              if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $($f.FullName)" }
+            }
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Verify Windows signatures (only when signing was configured)
+        if: matrix.name == 'windows' && env.HAS_WINDOWS_CERT == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path target/release/bundle -Recurse -Include *.exe, *.msi
+          foreach ($f in $files) {
+            & signtool verify /pa /v "$($f.FullName)"
+            if ($LASTEXITCODE -ne 0) { throw "signature verification failed for $($f.FullName)" }
+          }
+
+      # macOS: verify the signature and the notarization staple when signing
+      # was configured. Tauri fails the build on notarization errors; these
+      # checks make the signed state independently verifiable.
+      - name: Verify macOS signature + staple (only when signing was configured)
+        if: startsWith(matrix.name, 'macos') && env.HAS_APPLE_ID == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$(find target/release/bundle/macos -maxdepth 1 -type d -name '*.app' | head -1)"
+          [[ -n "$app" ]] || { echo "no .app bundle found" >&2; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$app"
+          stapler validate "$app"
+
+      # Explicit signed/unsigned marker shipped next to the artifacts, so the
+      # release can never silently claim a signed state.
+      - name: Record artifact signing state
+        shell: bash
+        run: |
+          case "${{ matrix.name }}" in
+            windows)
+              if [ "$HAS_WINDOWS_CERT" = "true" ]; then
+                s="Authenticode-signed (verified with signtool verify /pa)"
+              else
+                s="UNSIGNED - WINDOWS_CERT_BASE64/WINDOWS_CERT_PASSWORD secrets not configured; see docs/packaging-and-signing.md"
+              fi ;;
+            macos-*)
+              if [ "$HAS_APPLE_ID" = "true" ]; then
+                s="Developer ID signed + notarized + stapled (verified with codesign/stapler)"
+              else
+                s="UNSIGNED - APPLE_* signing secrets not configured; see docs/packaging-and-signing.md"
+              fi ;;
+            *)
+              s="UNSIGNED by design - Linux has no standard code signing; integrity via SHA256SUMS" ;;
+          esac
+          echo "SysAtlas ${{ github.ref_name }} — ${{ matrix.name }} artifacts: $s" | tee target/release/bundle/SIGNING-STATUS.txt
+
+      # Checksums are generated AFTER any signing step so SHA256SUMS covers the
+      # exact signed files, then immediately self-verified.
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: scripts/checksums.sh
+      - name: Verify checksums
+        shell: bash
+        run: cd target/release/bundle && sha256sum -c SHA256SUMS
+      - name: Audit bundle for leaked secrets / missing app binary
+        shell: bash
+        run: scripts/audit-bundle.sh
+      - run: scripts/check-version.sh
+      # Native smoke test on the release artifact itself: launch it, require the
+      # process to stay alive for the observation window (and match the expected
+      # architecture where applicable), then shut it down cleanly. A surviving
+      # process is startup evidence, not full GUI proof — the manual acceptance
+      # matrix in docs/release-checklist.md covers the interactive checks.
+      - name: Smoke-test the packaged release artifact
+        shell: bash
+        env:
+          SMOKE_OBSERVE_SECONDS: 20
+          SMOKE_EXPECT_ARCH: ${{ matrix.expectArch }}
+        run: |
+          case "${{ matrix.name }}" in
+            linux)
+              app="$(find target/release/bundle/appimage -name '*.AppImage' | head -1)"
+              if command -v dbus-run-session >/dev/null 2>&1; then
+                dbus-run-session -- xvfb-run -a scripts/smoke-test.sh "$app" 20
+              else
+                xvfb-run -a scripts/smoke-test.sh "$app" 20
+              fi ;;
+            windows)
+              scripts/smoke-test.sh target/release/sysatlas.exe 20 ;;
+            macos-*)
+              app="$(find target/release/bundle/macos -maxdepth 1 -type d -name '*.app' | head -1)"
+              scripts/smoke-test.sh "$app" 20 ;;
+          esac
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4
+        with:
+          name: sysatlas-${{ matrix.name }}
+          path: |
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/macos/*.app.zip
+            target/release/bundle/SHA256SUMS
+            target/release/bundle/SIGNING-STATUS.txt
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    runs-on: ubuntu-latest
+    needs: [build] # only runs when EVERY platform build succeeded
+    permissions:
+      contents: write # create the release
+      actions: read   # required by actions/download-artifact v4
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4
+        with:
+          name: sysatlas-linux
+          path: artifacts/linux
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4
+        with:
+          name: sysatlas-windows
+          path: artifacts/windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4
+        with:
+          name: sysatlas-macos-arm
+          path: artifacts/macos-arm
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4
+        with:
+          name: sysatlas-macos-intel
+          path: artifacts/macos-intel
+      - name: Show release artifacts
+        run: find artifacts -type f | sort
+      # Signing state in the release body is derived from secret PRESENCE,
+      # and the build jobs fail on any signing error — unsigned builds are
+      # labeled UNSIGNED here, never presented as signed.
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # softprops/action-gh-release v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: SysAtlas ${{ github.ref_name }}
+          body: |
+            SysAtlas ${{ github.ref_name }} — local-first system information and
+            hardware monitoring for Windows, macOS (Intel + Apple Silicon) and Linux.
+
+            **Artifacts** (one set per platform, each with `SHA256SUMS` and a
+            `SIGNING-STATUS.txt` marker):
+            - Linux: AppImage, deb, rpm
+            - Windows x64: NSIS installer (.exe), MSI
+            - macOS: per-architecture dmg + .app.zip (x64 built on macos-15-intel, arm64 on macos-latest)
+
+            Verify integrity: `sha256sum -c SHA256SUMS` in the platform's folder.
+
+            **Signing state** (derived from configured secrets; signing failures
+            fail the build, so this can never overstate):
+            - Windows: ${{ secrets.WINDOWS_CERT_BASE64 != '' && 'Authenticode-signed' || 'UNSIGNED — WINDOWS_CERT_* secrets not configured' }}
+            - macOS: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && 'Developer ID signed + notarized + stapled' || 'UNSIGNED — APPLE_* secrets not configured (Gatekeeper will warn)' }}
+            - Linux: unsigned by design; verify with SHA256SUMS.
+
+            See `docs/packaging-and-signing.md` and `docs/known-limitations.md`
+            in the repo for signing setup and platform limitations.
+          files: |
+            artifacts/linux/*
+            artifacts/windows/*
+            artifacts/macos-arm/*
+            artifacts/macos-intel/*
+          generate_release_notes: true
+          make_latest: true
